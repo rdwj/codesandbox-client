@@ -1,0 +1,76 @@
+# FIPS-Compliant Containerfile for Sandpack Bundler
+# Uses Red Hat UBI base images for enterprise/compliance deployments
+#
+# This Containerfile builds the Sandpack bundler and serves it via UBI nginx.
+# For use with LibreChat Artifacts feature in FIPS-enabled OpenShift environments.
+
+# =============================================================================
+# Build Stage - Compile the bundler from source
+# =============================================================================
+FROM registry.redhat.io/ubi9/nodejs-18:latest AS builder
+
+# Switch to root for package installations
+USER 0
+
+# Install yarn globally
+RUN npm install -g yarn
+
+WORKDIR /build
+
+# Copy package files first for better layer caching
+COPY package.json yarn.lock lerna.json ./
+COPY packages ./packages
+COPY standalone-packages ./standalone-packages
+
+# Install dependencies
+RUN yarn install --frozen-lockfile
+
+# Copy remaining source code
+COPY . .
+
+# Set build environment
+ENV NODE_ENV=development
+ENV NODE_OPTIONS="--max-old-space-size=4096"
+
+# Build the bundler
+RUN yarn build:deps && \
+    yarn lerna run build --scope @codesandbox/common --scope @codesandbox/components --scope app && \
+    yarn build:sandpack
+
+# =============================================================================
+# Production Stage - Serve with UBI nginx
+# =============================================================================
+FROM registry.redhat.io/ubi9/nginx-122:latest
+
+# Labels for OpenShift and container registries
+LABEL name="sandpack-bundler-fips" \
+      vendor="LibreChat" \
+      version="1.0.0" \
+      summary="FIPS-compliant Sandpack Bundler for LibreChat Artifacts" \
+      description="Self-hosted Sandpack bundler using Red Hat UBI base images for FIPS compliance" \
+      io.k8s.display-name="Sandpack Bundler (FIPS)" \
+      io.k8s.description="FIPS-compliant Sandpack bundler for LibreChat" \
+      io.openshift.tags="librechat,sandpack,bundler,fips"
+
+# Copy built assets from builder stage
+COPY --from=builder /build/www /opt/app-root/src
+
+# Copy custom nginx configuration
+COPY nginx-fips.conf /etc/nginx/nginx.conf
+
+# Set correct ownership for OpenShift (arbitrary user support)
+USER 0
+RUN chown -R 1001:0 /opt/app-root/src && \
+    chmod -R g=u /opt/app-root/src
+
+# Switch back to non-root user
+USER 1001
+
+# Expose port 8080 (OpenShift default for non-root)
+EXPOSE 8080
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8080/ || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]

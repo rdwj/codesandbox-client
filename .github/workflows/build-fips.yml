@@ -1,0 +1,87 @@
+name: Build FIPS-Compliant Bundler Image
+
+on:
+  push:
+    branches: [ main, 'feature/fips-*' ]
+    paths:
+      - 'Containerfile.fips'
+      - 'nginx-fips.conf'
+      - '.github/workflows/build-fips.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'Containerfile.fips'
+      - 'nginx-fips.conf'
+      - '.github/workflows/build-fips.yml'
+  workflow_dispatch:
+    inputs:
+      push_to_quay:
+        description: 'Push to quay.io registry'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  build-fips:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    env:
+      NODE_ENV: development
+      NODE_OPTIONS: "--max-old-space-size=4096"
+      REGISTRY: ghcr.io
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Quay.io (optional)
+        if: github.event.inputs.push_to_quay == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_PASSWORD }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/sandpack-bundler-fips
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
+            type=sha,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+
+      # Note: For full FIPS compliance, this should be built on a RHEL/UBI host
+      # or use Red Hat's certified build system. This workflow demonstrates
+      # the structure but may need adjustment for your CI environment.
+      - name: Build FIPS image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Containerfile.fips
+          push: ${{ github.event_name != 'pull_request' }}
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image digest
+        run: |
+          echo "Image built successfully"
+          echo "Tags: ${{ steps.meta.outputs.tags }}"
