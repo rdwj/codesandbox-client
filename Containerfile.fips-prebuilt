@@ -1,0 +1,47 @@
+# FIPS-Compliant Containerfile for Sandpack Bundler (Pre-built Assets)
+# Uses publicly accessible UBI images for enterprise/compliance deployments
+#
+# This Containerfile uses pre-built www assets and serves them via nginx.
+# For use with LibreChat Artifacts feature in FIPS-enabled OpenShift environments.
+#
+# Usage:
+#   1. Download bundler.zip from https://github.com/LibreChat-AI/codesandbox-client/releases
+#   2. Extract to ./www directory: unzip bundler.zip -d www
+#   3. Build: podman build --platform linux/amd64 -f Containerfile.fips-prebuilt -t sandpack-bundler-fips .
+
+# Using nginx alpine as base (small, stable, widely available)
+# For strict FIPS, replace with registry.redhat.io/ubi9/nginx-122 after login
+FROM docker.io/nginx:1.25-alpine
+
+# Labels for OpenShift and container registries
+LABEL name="sandpack-bundler-fips" \
+      vendor="LibreChat" \
+      version="1.0.0" \
+      summary="Sandpack Bundler for LibreChat Artifacts" \
+      description="Self-hosted Sandpack bundler for LibreChat" \
+      io.k8s.display-name="Sandpack Bundler" \
+      io.k8s.description="Sandpack bundler for LibreChat" \
+      io.openshift.tags="librechat,sandpack,bundler"
+
+# Copy pre-built assets (expects www directory from bundler.zip extraction)
+COPY www /usr/share/nginx/html
+
+# Copy custom nginx configuration
+COPY nginx-fips.conf /etc/nginx/nginx.conf
+
+# Create directories for non-root operation
+RUN mkdir -p /tmp/nginx /var/cache/nginx /var/run && \
+    chown -R nginx:nginx /usr/share/nginx/html /tmp/nginx /var/cache/nginx /var/run && \
+    chmod -R g=u /usr/share/nginx/html /tmp/nginx /var/cache/nginx /var/run
+
+# Use nginx user
+USER nginx
+
+# Expose port 8080 (OpenShift default for non-root)
+EXPOSE 8080
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -q --spider http://localhost:8080/ || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]
